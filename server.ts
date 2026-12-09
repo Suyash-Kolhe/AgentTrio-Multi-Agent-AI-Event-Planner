@@ -432,13 +432,18 @@ function evaluateEventRiskFlags(params: {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const MODEL_NAME = 'gemini-3.1-flash-lite';
-const MODEL_CANDIDATES = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const;
+const MODEL_NAME = 'gemini-2.5-flash';
+const MODEL_CANDIDATES = ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const;
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED_CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY']);
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = (
+    process.env.GEMINI_API_KEY ||
+    process.env.API_KEY ||
+    process.env.VITE_GEMINI_API_KEY ||
+    ''
+  ).trim();
   if (!apiKey) {
     const err = new Error(
       'GEMINI_API_KEY is not configured on the server. Add it in Settings > Secrets to run live multi-agent planning.'
@@ -467,6 +472,7 @@ async function generateStructuredJson<T>(params: {
   for (const model of MODEL_CANDIDATES) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
+        const supportsThinkingLevel = model !== 'gemini-2.5-flash';
         const response = await ai.models.generateContent({
           model,
           contents: params.prompt,
@@ -474,13 +480,21 @@ async function generateStructuredJson<T>(params: {
             systemInstruction: params.systemInstruction,
             responseMimeType: 'application/json',
             responseSchema: params.responseSchema,
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.LOW,
-            },
+            ...(supportsThinkingLevel
+              ? {
+                  thinkingConfig: {
+                    thinkingLevel: ThinkingLevel.LOW,
+                  },
+                }
+              : {}),
           },
         });
 
-        const rawText = (response.text ?? '').trim();
+        const rawText = (response.text ?? '')
+          .trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/, '')
+          .trim();
         if (!rawText) {
           throw new Error('Model returned an empty structured response.');
         }
@@ -488,9 +502,11 @@ async function generateStructuredJson<T>(params: {
       } catch (error) {
         lastError = error;
         const message = error instanceof Error ? error.message : String(error);
-        const isHardQuota = /exceeded your current quota/i.test(message);
-        if (isHardQuota) {
-          // Switch immediately to the next candidate model
+        const shouldSwitchModel =
+          /404|NOT_FOUND|no longer available|not found|exceeded your current quota|RESOURCE_EXHAUSTED/i.test(
+            message
+          );
+        if (shouldSwitchModel) {
           break;
         }
         const isTransient =
@@ -896,6 +912,7 @@ export function createApiApp() {
     if (
       req.url.startsWith('/agents/') ||
       req.url.startsWith('/venues/') ||
+      req.url.startsWith('/gemini/') ||
       req.url === '/health' ||
       req.url.startsWith('/health?')
     ) {
@@ -906,6 +923,30 @@ export function createApiApp() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, model: MODEL_NAME });
+  });
+
+  // Generic structured JSON route for client-side agentOrchestrator fallback
+  app.post('/api/gemini/structured', async (req: Request, res: Response) => {
+    try {
+      const systemInstruction =
+        typeof req.body?.systemInstruction === 'string' ? req.body.systemInstruction : '';
+      const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt : '';
+      const responseSchema = req.body?.responseSchema as Schema | undefined;
+
+      if (!prompt || !responseSchema) {
+        res.status(400).json({ error: 'prompt and responseSchema are required.' });
+        return;
+      }
+
+      const data = await generateStructuredJson<unknown>({
+        systemInstruction,
+        prompt,
+        responseSchema,
+      });
+      res.json({ data });
+    } catch (error) {
+      handleApiError(res, error, 'Gemini Structured Generation');
+    }
   });
 
   // 1. Live Global City Venue Discovery
