@@ -1,0 +1,6 @@
+{
+  "name": "AgentTrio — Multi-Agent AI Event Planner",
+  "description": "A sequential multi-agent AI event planning command center where Mastermind, Workhorse, and Devil's Advocate collaborate to architect, audit, and refine global event plans.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
