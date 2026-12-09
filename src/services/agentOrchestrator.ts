@@ -20,6 +20,32 @@ import {
 } from '../utils/planningMath';
 import { formatMoney } from '../utils/currency';
 import { evaluateEventRiskFlags } from '../utils/riskFlags';
+import {
+  buildAutonomousAudit,
+  buildAutonomousCityVenues,
+  buildAutonomousMastermind,
+  buildAutonomousWorkhorseDraft,
+} from '../utils/autonomousAgentEngine';
+
+function shouldUseAutonomousFallback(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? '');
+  if (/Operation cancelled by user|AbortError/i.test(msg)) {
+    return false;
+  }
+  return /GEMINI_API_KEY|Missing Gemini API key|API_KEY|not configured|429|500|503|404|RESOURCE_EXHAUSTED|exceeded your current quota|Failed to fetch|NetworkError|Load failed/i.test(
+    msg
+  );
+}
+
+async function pauseForStepPacing(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    throw new Error('Operation cancelled by user.');
+  }
+  await new Promise((resolve) => setTimeout(resolve, ms));
+  if (signal?.aborted) {
+    throw new Error('Operation cancelled by user.');
+  }
+}
 
 declare global {
   interface Window {
@@ -477,7 +503,7 @@ export async function discoverVenuesInCity(
     throw new Error('Enter at least 2 characters for a city name.');
   }
 
-  const data = await generateStructuredJson<{
+  let data: {
     city_catering_per_plate_usd: number;
     city_catering_notes: string;
     regional_permits: string[];
@@ -493,17 +519,27 @@ export async function discoverVenuesInCity(
       permit_requirements: string;
       included_amenities: string[];
     }>;
-  }>({
-    systemInstruction:
-      'You are a global event venue scout. Return 5 real, reputable event venues in the requested city with realistic maximum guest capacities, approximate single-day rental rates in USD, local event catering per-plate pricing in USD, included amenities, and regional municipal event permit requirements.',
-    prompt: `Return real event venues and local planning benchmarks for "${trimmed}":
+  };
+
+  try {
+    data = await generateStructuredJson({
+      systemInstruction:
+        'You are a global event venue scout. Return 5 real, reputable event venues in the requested city with realistic maximum guest capacities, approximate single-day rental rates in USD, local event catering per-plate pricing in USD, included amenities, and regional municipal event permit requirements.',
+      prompt: `Return real event venues and local planning benchmarks for "${trimmed}":
 1. 5 real, reputable event venues in "${trimmed}" (mix of workshop spaces, hotel ballrooms, convention halls, and outdoor/semi-outdoor pavilions where available) with realistic guest capacities, approximate daily rental cost in USD, local per-plate catering estimate in USD, and venue/local permit notes.
 2. City-level median event catering per-plate cost in USD (city_catering_per_plate_usd) and a 1-sentence local catering pricing summary (city_catering_notes).
 3. 2 to 3 concrete regional event permit requirements in "${trimmed}" (regional_permits).
 Return strictly valid JSON matching the schema.`,
-    responseSchema: discoverVenuesSchema,
-    signal,
-  });
+      responseSchema: discoverVenuesSchema,
+      signal,
+    });
+  } catch (error) {
+    if (shouldUseAutonomousFallback(error)) {
+      await pauseForStepPacing(450, signal);
+      return buildAutonomousCityVenues(trimmed);
+    }
+    throw error;
+  }
 
   const validRegions = new Set<Venue['region']>([
     'India & South Asia',
@@ -643,7 +679,7 @@ REQUIREMENTS:
 5. Provide concrete assigned_tasks for the Workhorse Agent. Remind Workhorse NOT to rent equipment already listed in included_amenities and TO account for missing essentials, weather contingencies, and regional permits.
 `;
 
-  const result = await generateStructuredJson<{
+  let result: {
     per_guest_budget: number;
     converted_venue_cost: number;
     remaining_net_budget: number;
@@ -661,13 +697,23 @@ REQUIREMENTS:
     }>;
     budget_guardrails: Array<{ category: string; max_percentage: number; rationale: string }>;
     assigned_tasks: string[];
-  }>({
-    systemInstruction:
-      'You are the Mastermind Agent in AgentTrio, a senior global event strategist. Produce sharp, realistic, venue-aware strategic guardrails and weather/lead-time risk flags in strict JSON.',
-    prompt,
-    responseSchema: mastermindSchema,
-    signal,
-  });
+  };
+
+  try {
+    result = await generateStructuredJson({
+      systemInstruction:
+        'You are the Mastermind Agent in AgentTrio, a senior global event strategist. Produce sharp, realistic, venue-aware strategic guardrails and weather/lead-time risk flags in strict JSON.',
+      prompt,
+      responseSchema: mastermindSchema,
+      signal,
+    });
+  } catch (error) {
+    if (shouldUseAutonomousFallback(error)) {
+      await pauseForStepPacing(650, signal);
+      return buildAutonomousMastermind(input, convertedVenueCost, daysUntilEvent);
+    }
+    throw error;
+  }
 
   const aiFlags: EventRiskFlag[] = Array.isArray(result.risk_flags)
     ? result.risk_flags
@@ -758,18 +804,33 @@ REQUIREMENTS:
 4. revisions_applied: return an empty array [] for Draft v1.
 `;
 
-  const result = await generateStructuredJson<{
+  let result: {
     schedule: ScheduleItem[];
     budget_split: BudgetSplitItem[];
     checklist: Array<{ id: string; phase: string; task: string; priority: string }>;
     revisions_applied: Array<{ finding_issue: string; resolution_summary: string }>;
-  }>({
-    systemInstruction:
-      'You are the Workhorse Agent in AgentTrio, a detail-oriented international event operations producer. Return accurate, mathematically consistent, venue-specific event deliverables in strict JSON.',
-    prompt,
-    responseSchema: workhorseSchema,
-    signal,
-  });
+  };
+
+  try {
+    result = await generateStructuredJson({
+      systemInstruction:
+        'You are the Workhorse Agent in AgentTrio, a detail-oriented international event operations producer. Return accurate, mathematically consistent, venue-specific event deliverables in strict JSON.',
+      prompt,
+      responseSchema: workhorseSchema,
+      signal,
+    });
+  } catch (error) {
+    if (shouldUseAutonomousFallback(error)) {
+      await pauseForStepPacing(750, signal);
+      return buildAutonomousWorkhorseDraft({
+        input,
+        mastermind,
+        version,
+        auditFindings,
+      });
+    }
+    throw error;
+  }
 
   const validPhases = new Set(['Pre-Event', 'Day-Of', 'Post-Event']);
   const validPriorities = new Set(['High', 'Medium', 'Low']);
@@ -842,7 +903,7 @@ MANDATORY AUDIT CHECKLIST:
     - On Audit Round #2+: If all Critical flaws have been resolved cleanly (valid budget <= totalBudget, contingency >= 5%, capacity mitigated, no overlapping times, weather/lead-time/venue gaps addressed), return "APPROVED" with an honest risk_score (1-10) and any minor residual Warnings.
 `;
 
-  const result = await generateStructuredJson<{
+  let result: {
     status: string;
     risk_score: number;
     audit_summary: string;
@@ -852,13 +913,28 @@ MANDATORY AUDIT CHECKLIST:
       issue: string;
       fix_instruction: string;
     }>;
-  }>({
-    systemInstruction:
-      "You are the Devil's Advocate Agent in AgentTrio, an uncompromising event safety, finance, and logistics auditor. Never gloss over math errors, overcrowding, or missing venue essentials. Output strict JSON.",
-    prompt,
-    responseSchema: devilsAdvocateSchema,
-    signal,
-  });
+  };
+
+  try {
+    result = await generateStructuredJson({
+      systemInstruction:
+        "You are the Devil's Advocate Agent in AgentTrio, an uncompromising event safety, finance, and logistics auditor. Never gloss over math errors, overcrowding, or missing venue essentials. Output strict JSON.",
+      prompt,
+      responseSchema: devilsAdvocateSchema,
+      signal,
+    });
+  } catch (error) {
+    if (shouldUseAutonomousFallback(error)) {
+      await pauseForStepPacing(650, signal);
+      return buildAutonomousAudit({
+        input,
+        mastermind,
+        draft,
+        auditRound,
+      });
+    }
+    throw error;
+  }
 
   const normalizedStatus: 'APPROVED' | 'REJECTED' =
     result.status?.toUpperCase() === 'APPROVED' ? 'APPROVED' : 'REJECTED';

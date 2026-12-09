@@ -437,13 +437,34 @@ const MODEL_CANDIDATES = ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-4
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED_CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY']);
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = (
+function resolveServerApiKey(): string {
+  const direct = (
     process.env.GEMINI_API_KEY ||
     process.env.API_KEY ||
+    process.env.GOOGLE_API_KEY ||
     process.env.VITE_GEMINI_API_KEY ||
+    process.env.VITE_API_KEY ||
+    process.env.NEXT_PUBLIC_GEMINI_API_KEY ||
+    process.env.REACT_APP_GEMINI_API_KEY ||
     ''
   ).trim();
+  if (direct) return direct;
+
+  for (const [key, val] of Object.entries(process.env)) {
+    const trimmedVal = (val ?? '').trim();
+    if (!trimmedVal) continue;
+    if (/^AIza[0-9A-Za-z_-]{30,}$/.test(trimmedVal)) {
+      return trimmedVal;
+    }
+    if (/^(GEMINI|GOOGLE_API)/i.test(key.trim()) && trimmedVal.length > 15) {
+      return trimmedVal;
+    }
+  }
+  return '';
+}
+
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = resolveServerApiKey();
   if (!apiKey) {
     const err = new Error(
       'GEMINI_API_KEY is not configured on the server. Add it in Settings > Secrets to run live multi-agent planning.'
