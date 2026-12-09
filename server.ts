@@ -432,7 +432,8 @@ function evaluateEventRiskFlags(params: {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const MODEL_NAME = 'gemini-4-hydrogen';
+const MODEL_NAME = 'gemini-3.1-flash-lite';
+const MODEL_CANDIDATES = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'] as const;
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED_CURRENCIES = new Set(['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'JPY']);
 
@@ -463,37 +464,42 @@ async function generateStructuredJson<T>(params: {
   const ai = getGeminiClient();
   let lastError: unknown;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const response = await ai.models.generateContent({
-        model: MODEL_NAME,
-        contents: params.prompt,
-        config: {
-          systemInstruction: params.systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: params.responseSchema,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
+  for (const model of MODEL_CANDIDATES) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: params.prompt,
+          config: {
+            systemInstruction: params.systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: params.responseSchema,
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
           },
-        },
-      });
+        });
 
-      const rawText = (response.text ?? '').trim();
-      if (!rawText) {
-        throw new Error('Model returned an empty structured response.');
+        const rawText = (response.text ?? '').trim();
+        if (!rawText) {
+          throw new Error('Model returned an empty structured response.');
+        }
+        return JSON.parse(rawText) as T;
+      } catch (error) {
+        lastError = error;
+        const message = error instanceof Error ? error.message : String(error);
+        const isHardQuota = /exceeded your current quota/i.test(message);
+        if (isHardQuota) {
+          // Switch immediately to the next candidate model
+          break;
+        }
+        const isTransient =
+          /429|500|502|503|504|UNAVAILABLE|DEADLINE_EXCEEDED|fetch failed/i.test(message);
+        if (!isTransient || attempt === 1) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 400 * Math.pow(2, attempt)));
       }
-      return JSON.parse(rawText) as T;
-    } catch (error) {
-      lastError = error;
-      const message = error instanceof Error ? error.message : String(error);
-      const isHardQuota = /exceeded your current quota/i.test(message);
-      const isTransient =
-        !isHardQuota &&
-        /429|500|502|503|504|UNAVAILABLE|DEADLINE_EXCEEDED|fetch failed/i.test(message);
-      if (!isTransient || attempt === 2) {
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 500 * Math.pow(2, attempt)));
     }
   }
 
