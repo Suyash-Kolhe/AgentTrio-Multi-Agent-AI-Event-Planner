@@ -28,12 +28,21 @@ function nowTimestamp(): string {
   });
 }
 
+const API_BASE_URL = (
+  (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? ''
+)
+  .trim()
+  .replace(/\/+$/, '');
+
 async function postJson<T>(
   url: string,
   payload: unknown,
   signal?: AbortSignal
 ): Promise<T> {
-  const response = await fetch(url, {
+  const resolvedUrl =
+    API_BASE_URL && url.startsWith('/') ? `${API_BASE_URL}${url}` : url;
+
+  const response = await fetch(resolvedUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -45,7 +54,9 @@ async function postJson<T>(
     const message =
       typeof body?.error === 'string'
         ? body.error
-        : `Request to ${url} failed with HTTP ${response.status}.`;
+        : response.status === 404
+          ? `Backend endpoint ${url} returned HTTP 404. Ensure the Express API server is running (npm run dev / npm start) or deploy with the included /api serverless handler.`
+          : `Request to ${url} failed with HTTP ${response.status}.`;
     throw new Error(message);
   }
   return body as T;

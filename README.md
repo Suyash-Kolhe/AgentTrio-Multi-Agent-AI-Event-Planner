@@ -88,10 +88,11 @@ Unlike single-prompt generators, AgentTrio executes three specialized AI agents 
 
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
+| `GET` | `/api/health` | Health check returning active server status and model configuration |
 | `POST` | `/api/venues/discover` | Discovers 5 real venues in any city worldwide + local per-plate catering & regional permit brief |
-| `POST` | `/api/agents/mastermind` | Runs **Agent 1 (Mastermind)** — spatial strategy, budget allocation, risk flags & run-of-show |
-| `POST` | `/api/agents/opsguru` | Runs **Agent 2 (OpsGuru)** — itemized vendor & equipment procurement using Agent 1's handoff |
-| `POST` | `/api/agents/vibemixer` | Runs **Agent 3 (VibeMixer)** — multi-channel promo copy, music cues & execution checklist |
+| `POST` | `/api/agents/mastermind` | Runs **Agent 1 (Mastermind)** — strategic guardrails, budget allocation & weather/lead-time risk flags |
+| `POST` | `/api/agents/workhorse` | Runs **Agent 2 (Workhorse)** — itemized schedule, budget split, execution checklist & revisions |
+| `POST` | `/api/agents/devils-advocate` | Runs **Agent 3 (Devil's Advocate)** — independent safety, capacity, and budget math audit |
 
 ---
 
@@ -112,11 +113,19 @@ Create a `.env` file in the project root (see `.env.example`):
 GEMINI_API_KEY=your_gemini_api_key_here
 ```
 
-### 4. Run the Development Server
+### 4. Run the Full-Stack Development Server
 ```bash
 npm run dev
 ```
 The full-stack app (Express API + Vite frontend) will start at `http://localhost:3000`.
+
+### 5. Production Deployment (Cloud Run / Node / Vercel)
+- **Node / Cloud Run / Render / Railway**:
+  ```bash
+  npm run build
+  NODE_ENV=production npm start
+  ```
+- **Vercel**: Includes `/api/index.ts` and `/vercel.json` so all `/api/*` agent endpoints automatically deploy as Vercel Serverless Functions. Add `GEMINI_API_KEY` in your Vercel Project Environment Variables.
 
 ### 5. Run Unit Tests & Typecheck
 ```bash
